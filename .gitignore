@@ -19,3 +19,4 @@ demo_data/
 *_data/
 *auditor_key*.json
 .server.lock
+demo_workspace/

@@ -22,6 +22,10 @@ from .storage import Layout, atomic_write_bytes, atomic_write_json, list_block_f
 from .verifier import verify_store
 
 SNAPSHOT_FILES = ("checkpoint.json", "pending.jsonl")
+# Yedeği doğrulayabilmek için gereken bağlam (agent kayıtları, anahtar rotasyonları, arşiv çapası).
+# Bunlar yalnızca doğrulama için kopyalanır; geri yüklemede veri klasörüne GERİ YAZILMAZ
+# (ör. sonradan yapılan bir agent iptali yedeğe dönülerek geri alınamaz).
+CONTEXT_FILES = ("agents.json", "keyring.json", "archive_anchor.json")
 
 SAMPLE_EVENTS: list[dict[str, Any]] = [
     {"source": "auth-gateway", "level": "AUDIT", "event_type": "ADMIN_LOGIN", "actor": "sec-ops@corp.local",
@@ -72,7 +76,7 @@ class DemoLab:
         tmp = self.layout.root / "demo_snapshot.tmp"
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.copytree(self.layout.blocks, tmp / "blocks")
-        for name in SNAPSHOT_FILES:
+        for name in SNAPSHOT_FILES + CONTEXT_FILES:
             src = self.layout.root / name
             if src.exists():
                 shutil.copy2(src, tmp / name)

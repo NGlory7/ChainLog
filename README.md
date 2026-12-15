@@ -61,17 +61,67 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m chainlog search --data-dir data --auditor-key D:\guvenli\auditor_key.json --level WARNING --text "ödeme"
 ```
 
-## Kurcalama laboratuvarı (demo)
+## Tek komutla demo
 
 ```powershell
-.\.venv\Scripts\python.exe -m chainlog init --data-dir demo_data --auditor-key demo_auditor_key.json
-.\.venv\Scripts\python.exe -m chainlog serve --data-dir demo_data --demo
+python -m venv .venv
+.\.venv\Scripts\pip.exe install -r requirements.txt
+.\.venv\Scripts\python.exe scripts\quickstart.py
 ```
 
-http://127.0.0.1:8000 adresinde admin token'ıyla giriş yapın. Panelde örnek loglar üretilebilir,
-denetçi anahtarı tarayıcıda açılıp kayıtlar yerelde çözülebilir (anahtar sunucuya gönderilmez) ve 8 farklı
-saldırı (şifreli metin değiştirme, kayıt silme/kopyalama, blok silme, kuyruk kesme, tüm özetleri yeniden
-hesaplama…) uygulanıp doğrulayıcının bunları nasıl yakaladığı görülebilir. `--demo` olmadan bu uç noktalar yoktur.
+Betik `demo_workspace/` altında gerçek anahtarlarla bir defter kurar, bir uygulama-modu agent kaydedip
+örnek logları **kaynağında** şifreler ve paneli kurcalama laboratuvarıyla birlikte http://127.0.0.1:8000
+adresinde açar. Giriş bilgileri `demo_workspace/DEMO_CREDENTIALS.txt` dosyasındadır (yalnızca demo içindir;
+gerçek kurulumda denetçi anahtarı sunucuyla aynı yerde durmaz). Temizlemek için klasörü silin.
+
+**Denetçi anahtarı tarayıcıda açıldığında** (anahtar sunucuya gönderilmez): agent'ın şifrelediği kayıtlar
+yerelde çözülür. Kart numarası, parola ve Bearer token'ı şifrelemeden önce agent üzerinde maskelenmiştir.
+
+![Agent kayıtları tarayıcıda çözülmüş](docs/img/panel-decrypted.png)
+
+**Saldırı:** bir kayıt değiştirilip kayıt, Merkle ve blok özetlerinin tamamı yeniden hesaplanıyor
+(`forge_rehash`). İmza anahtarı olmadan imzalar tutmadığı için doğrulayıcı yakalıyor ve mühürleme kilitleniyor:
+
+![Kurcalama tespit edildi](docs/img/panel-tamper-detected.png)
+
+![Bozuk blok](docs/img/panel-tamper-block.png)
+
+Laboratuvarda 8 saldırı var (şifreli metin değiştirme, kayıt silme/kopyalama, zaman damgası kaydırma,
+blok silme, kuyruk kesme, bekleyen kayıt silme, tüm özetleri yeniden hesaplama). `--demo` olmadan bu uç
+noktalar yoktur.
+
+## Ölçümler
+
+`python bench/benchmark.py` · 20.000 kayıt, blok boyutu 500 · Windows 11, Intel Core i7-13700H,
+Python 3.14, NVMe SSD · her kayıt fsync ile diske yazılır. Ham sonuç: [bench/results.json](bench/results.json)
+
+| Ölçüm | Sonuç |
+|---|---|
+| Agent tarafı: maskele + şifrele + imzala | 5.081 log/sn |
+| Sunucu: agent zarfı kabulü (100 zarflık parti, grup commit) | 1.536 log/sn |
+| Sunucu: tek tek log, sunucuda şifreleme (eski v2 yolu, her logda fsync) | 162 log/sn |
+| Blok mühürleme (500 kayıt) | 117 ms |
+| Tam doğrulama (20.500 kayıt, tüm imzalar) | 3,75 sn · 5.463 kayıt/sn |
+| Önbellekli (artımlı) doğrulama | 0,029 sn · 130 kat hızlı |
+| Boyut: düz metin → şifreli metin → diskte (imza, özet, JSON dahil) | 292 B → 528 B → 1.163 B |
+| Saldırı tespiti (demo laboratuvarındaki 8 kurcalama) | **8/8** |
+
+Hangi kontrolün hangi saldırıyı yakaladığı:
+
+| Saldırı | Yakalayan kontroller |
+|---|---|
+| Şifreli metni değiştir | kayıt özeti, kayıt imzası, Merkle kökü |
+| Bloktan kayıt sil | sıra, Merkle kökü |
+| Kayıt kopyası ekle | sıra, Merkle kökü |
+| Zaman damgasını kaydır | blok özeti, blok imzası, zaman |
+| Aradan blok sil | zincir bağı, sıra, checkpoint |
+| Son bloğu sil (kuyruk kes) | checkpoint, bekleyen sıra |
+| Bekleyen kaydı sil | bekleyen sıra |
+| Kaydı değiştirip tüm özetleri yeniden hesapla | kayıt imzası, blok imzası, zincir bağı |
+
+Notlar: Şifreli boyut, uzunluk sızıntısını azaltmak için 256 baytlık sınıflara dolgulanır. Tek tek alımda
+darboğaz her logdaki fsync'tir; agent yolu partiyi tek yazma ve tek fsync ile diske indirir, makbuzlar
+yine veri diske yazıldıktan sonra döner.
 
 ## Komutlar
 
@@ -91,7 +141,7 @@ Parolalar istemle sorulur veya `CHAINLOG_PASSPHRASE`, `CHAINLOG_AUDITOR_PASSPHRA
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-60 test: kriptografi ve Merkle, v1 açıklarının regresyonları, API yetkileri, agent uçtan uca (kaynakta
+62 test: kriptografi ve Merkle, v1 açıklarının regresyonları, API yetkileri, agent uçtan uca (kaynakta
 şifreleme, kuyruk dayanıklılığı, kötü niyetli sunucu senaryoları, sahte makbuz), token iptali, anahtar
 rotasyonları, arşiv, artımlı doğrulama, saat güvenliği, maskeleme ve arama.
 

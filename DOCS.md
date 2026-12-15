@@ -35,7 +35,7 @@ chainlog/
   api.py        FastAPI uygulama fabrikası, roller, güvenlik başlıkları, otomatik mühürleme
   cli.py        Tüm komutlar
 static/         Panel (CSP uyumlu; WebCrypto ile tarayıcıda çözme ve kanıt doğrulama; v2 ve v3 kayıtları)
-tests/          60 test: crypto/Merkle, defter güvenliği (v1 regresyonları), API, v2.1 özellikleri
+tests/          62 test: crypto/Merkle, defter güvenliği (v1 regresyonları), API, v2.1 özellikleri
 ```
 
 Veri klasörü:

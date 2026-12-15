@@ -653,3 +653,24 @@ def test_group_commit_batch(env, tmp_path):
     assert env.layout.pending.read_text(encoding="utf-8").count("\n") == before + 5  # tek yazmada 5 kayıt
     state = ledger.load()
     assert state.report.valid and state.checkpoint.next_seq == 5 and state.report.agents == {"ag_test01": 5}
+
+
+def test_demo_restore_with_agent_records(env, tmp_path):
+    """Regresyon: demo yedeği agents.json'u içermediği için agent kayıtlı defterde geri yükleme reddediliyordu."""
+    from chainlog.demo import DemoLab
+
+    cfg, client, app, logf, _ = _agent_setup(env, tmp_path)
+    ledger: Ledger = app.state.ledger
+    lab = DemoLab(ledger)
+    from chainlog.agent.core import load_identity
+
+    key = load_identity(cfg.state_dir)
+    envs = [make_envelope(key, "ag_test01", i, env.keys.auditor_public_raw, LogInput(source="s", event_type="e", message=f"m{i}")) for i in range(3)]
+    ledger.ingest_envelopes(envs, "ag_test01")
+    ledger.seal()
+    from chainlog.models import TamperRequest
+
+    lab.tamper(TamperRequest(action="forge_rehash", block_index=1, record_pos=1))
+    assert not ledger.verify().valid
+    assert lab.restore().valid
+    assert not (env.layout.root / "demo_snapshot" / "agents.json").samefile(env.layout.agents)
