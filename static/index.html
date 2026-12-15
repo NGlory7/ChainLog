@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
+  <title>ChainLog v2 — Gizlilik Öncelikli Log Defteri</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo">CL</div>
+        <div>
+          <h1>ChainLog <span class="badge badge-cyan">v2</span> <span id="demo-badge" class="badge badge-red hidden">DEMO</span></h1>
+          <p class="subtitle">Uçtan uca şifreli (X25519 + AES-256-GCM) · Ed25519 imzalı · RFC 6962 Merkle · Append-only</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="role-badge" class="badge badge-amber hidden"></span>
+        <button id="btn-verify" class="btn btn-primary hidden">Diski Doğrula</button>
+        <button id="btn-restore" class="btn btn-warning hidden">Temiz Yedeği Geri Yükle</button>
+        <button id="btn-reset" class="btn btn-ghost hidden">Demo Defterini Sıfırla</button>
+        <button id="btn-logout" class="btn btn-ghost hidden">Çıkış</button>
+      </div>
+    </header>
+
+    <!-- Giriş -->
+    <section id="login-card" class="card login-card">
+      <div class="card-header"><h2>API Token ile Giriş</h2></div>
+      <p class="help-text">
+        <code>python -m chainlog init</code> çıktısındaki token'lardan birini girin. Token yalnızca bu sekmenin
+        oturumunda (sessionStorage) tutulur ve her isteğe <code>Authorization</code> başlığıyla eklenir.
+      </p>
+      <form id="login-form" class="form-grid">
+        <label>Token
+          <input type="password" id="inp-token" autocomplete="off" placeholder="clk_..." required />
+        </label>
+        <div class="btn-row"><button type="submit" class="btn btn-primary">Giriş Yap</button></div>
+      </form>
+    </section>
+
+    <div id="app" class="hidden">
+      <section id="integrity-banner" class="banner banner-ok hidden">
+        <div class="banner-left">
+          <span class="status-dot"></span>
+          <div>
+            <strong id="banner-title">Doğrulanıyor…</strong>
+            <p id="banner-desc" class="banner-sub"></p>
+          </div>
+        </div>
+        <div class="stats-row">
+          <div class="stat-pill"><span class="stat-label">Blok</span><span id="stat-blocks" class="stat-val">0</span></div>
+          <div class="stat-pill"><span class="stat-label">Mühürlü</span><span id="stat-sealed" class="stat-val">0</span></div>
+          <div class="stat-pill"><span class="stat-label">Bekleyen</span><span id="stat-pending" class="stat-val">0</span></div>
+          <div class="stat-pill"><span class="stat-label">Checkpoint</span><span id="stat-cp" class="stat-val">-</span></div>
+        </div>
+      </section>
+
+      <section id="issues-panel" class="card issues-card hidden">
+        <div class="card-header">
+          <h2>Tespit Edilen Bütünlük İhlalleri</h2>
+          <button id="btn-restore-inline" class="btn btn-warning btn-sm hidden">Kurcalamayı Geri Al</button>
+        </div>
+        <ul id="issues-list" class="issues-list"></ul>
+      </section>
+
+      <main class="main-grid">
+        <aside class="sidebar">
+          <!-- 1. Log girişi -->
+          <section id="ingest-card" class="card">
+            <div class="card-header">
+              <h2>1. Şifreli Log Girişi</h2>
+              <button id="btn-seed" class="btn btn-outline btn-sm hidden">+4 Örnek Log</button>
+            </div>
+            <p class="help-text">
+              Log, sunucuda denetçinin <strong>genel</strong> anahtarına şifrelenir. Sunucu, yazdığı logu
+              bir daha okuyamaz; kaynak ve seviye dahil tüm alanlar şifrelidir.
+            </p>
+            <form id="log-form" class="form-grid">
+              <div class="field-row">
+                <label>Kaynak Servis<input type="text" id="inp-source" value="auth-service" maxlength="128" required /></label>
+                <label>Seviye
+                  <select id="inp-level">
+                    <option>DEBUG</option><option>INFO</option><option selected>AUDIT</option>
+                    <option>WARNING</option><option>ERROR</option><option>CRITICAL</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field-row">
+                <label>Olay Tipi<input type="text" id="inp-event" value="ADMIN_ACCESS" maxlength="128" required /></label>
+                <label>Aktör<input type="text" id="inp-actor" value="sec-admin" maxlength="128" required /></label>
+              </div>
+              <label>Log Mesajı<textarea id="inp-message" rows="2" maxlength="8000" required>Yönetici oturumu MFA ile doğrulandı.</textarea></label>
+              <div class="btn-row">
+                <button type="submit" class="btn btn-primary">Şifrele &amp; Ekle</button>
+                <button type="button" id="btn-seal" class="btn btn-success hidden">Bloğu Mühürle</button>
+              </div>
+              <div id="receipt" class="receipt hidden"></div>
+            </form>
+          </section>
+
+          <!-- 2. Denetçi anahtarı (tarayıcıda) -->
+          <section id="key-card" class="card auditor-only hidden">
+            <div class="card-header">
+              <h2>2. Denetçi Anahtarı (Tarayıcıda Çözme)</h2>
+              <span id="key-state" class="badge badge-red">KİLİTLİ</span>
+            </div>
+            <p class="help-text">
+              <code>auditor_key.json</code> dosyasını seçip parolasını girin. Anahtar <strong>yalnızca bu
+              sekmede</strong>, dışa aktarılamaz bir WebCrypto anahtarı olarak açılır; sunucuya hiçbir şey
+              gönderilmez. Sayfayı yenilediğinizde kilitlenir.
+            </p>
+            <form id="key-form" class="form-grid">
+              <label>Anahtar dosyası<input type="file" id="inp-key-file" accept=".json,application/json" required /></label>
+              <label>Denetçi parolası<input type="password" id="inp-key-pass" autocomplete="off" required /></label>
+              <div class="btn-row">
+                <button type="submit" class="btn btn-primary">Anahtarı Aç</button>
+                <button type="button" id="btn-lock" class="btn btn-ghost hidden">Kilitle</button>
+              </div>
+            </form>
+            <div class="pubkey-box">
+              <span class="mono-label">Sunucunun şifrelediği denetçi anahtarı (kid):</span>
+              <code id="auditor-kid" class="mono-code">-</code>
+            </div>
+            <div class="pubkey-box">
+              <span class="mono-label">İmza genel anahtarı (bant dışı doğrulayın):</span>
+              <code id="signing-pub" class="mono-code">-</code>
+            </div>
+          </section>
+
+          <!-- 3. Checkpoint -->
+          <section id="cp-card" class="card auditor-only hidden">
+            <div class="card-header">
+              <h2>3. İmzalı Checkpoint</h2>
+              <button id="btn-cp-download" class="btn btn-outline btn-sm">İndir</button>
+            </div>
+            <p class="help-text">
+              Zincirin son halinin imzalı özeti. Düzenli olarak <strong>sunucu dışında</strong> bir yere
+              (başka makine, WORM depolama) kopyalayın: <code>chainlog verify --checkpoint</code> ile, eski bir
+              checkpoint geri oynatılsa bile kuyruk kesme tespit edilir.
+            </p>
+            <pre id="cp-view" class="cp-view">-</pre>
+          </section>
+
+          <!-- 4. Tamper Lab -->
+          <section id="tamper-card" class="card tamper-card hidden">
+            <div class="card-header">
+              <h2>4. Kurcalama Laboratuvarı</h2>
+              <span class="badge badge-red">Yalnızca Demo</span>
+            </div>
+            <p class="help-text">Saldırılar doğrudan diskteki dosyalara uygulanır; doğrulayıcı diski yeniden okur.</p>
+            <div class="field-row">
+              <label>Hedef Blok<select id="tamper-block"></select></label>
+              <label>Kayıt Konumu<input type="number" id="tamper-pos" value="0" min="0" /></label>
+            </div>
+            <div class="tamper-buttons">
+              <button class="btn btn-danger-soft" data-tamper="modify_ciphertext"><strong>Şifreli Metni Boz</strong><span>Kayıt özeti, imza bağı ve Merkle yakalar</span></button>
+              <button class="btn btn-danger-soft" data-tamper="delete_record"><strong>Bloktan Kayıt Sil</strong><span>Sıra (seq/sayaç) ve Merkle yakalar</span></button>
+              <button class="btn btn-danger-soft" data-tamper="duplicate_record"><strong>Kayıt Kopyası Ekle</strong><span>v1'de yakalanmıyordu (CVE-2012-2459)</span></button>
+              <button class="btn btn-danger-soft" data-tamper="modify_timestamp"><strong>Zaman Damgasını Kaydır</strong><span>Blok özeti ve imza yakalar</span></button>
+              <button class="btn btn-danger-soft" data-tamper="delete_block"><strong>Aradan Blok Sil</strong><span>Sıra ve zincir bağı yakalar</span></button>
+              <button class="btn btn-danger-soft" data-tamper="truncate_tail"><strong>Kuyruğu Kes (Son Bloğu Sil)</strong><span>v1'de yakalanmıyordu; checkpoint yakalar</span></button>
+              <button class="btn btn-danger-soft" data-tamper="delete_pending"><strong>Bekleyen Kaydı Sil</strong><span>v1'de yakalanmıyordu; seq + checkpoint yakalar</span></button>
+              <button class="btn btn-danger-soft" data-tamper="forge_rehash"><strong>Sahte Yeniden Hesaplama</strong><span>Tüm özetler yeniden hesaplansa da imzalar yakalar</span></button>
+            </div>
+            <div id="tamper-feedback" class="tamper-feedback hidden"></div>
+          </section>
+        </aside>
+
+        <section class="chain-panel auditor-only hidden">
+          <div class="chain-panel-header">
+            <h2>Defter (diskten okunur)</h2>
+            <span class="help-text">Sunucu yalnızca şifreli veriyi gösterir; çözme bu tarayıcıda yapılır.</span>
+          </div>
+          <div id="pending-container"></div>
+          <div id="chain-container" class="chain-container"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="proof-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop"></div>
+    <div class="modal-content card">
+      <div class="card-header">
+        <h2>Merkle Kapsama Kanıtı (RFC 6962)</h2>
+        <button id="btn-close-modal" class="btn btn-ghost btn-sm">Kapat</button>
+      </div>
+      <div id="proof-body" class="proof-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

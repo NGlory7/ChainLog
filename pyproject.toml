@@ -1,0 +1,10 @@
+[project]
+name = "chainlog"
+version = "2.1.0"
+description = "Gizlilik öncelikli, kaynağında şifreleyen, kurcalamaya dayanıklı log defteri"
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

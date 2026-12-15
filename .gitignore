@@ -1,0 +1,21 @@
+.venv/
+__pycache__/
+.pytest_cache/
+# Defter, anahtar ve token özetleri — asla depoya girmemeli
+data/
+auditor_key.json
+*.auditor.json
+_backup_v1/
+
+# Agent sırları, kuyruk ve denetçi tarafı dosyalar
+agent_state/
+agent.toml
+*.enc.json
+search_index*
+archive*/
+offline/
+# Demo/test verileri ve her türlü denetçi anahtarı
+demo_data/
+*_data/
+*auditor_key*.json
+.server.lock
