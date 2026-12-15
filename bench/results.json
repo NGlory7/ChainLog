@@ -1,0 +1,59 @@
+{
+  "version": "2.1.0",
+  "records": 20000,
+  "block_size": 500,
+  "python": "3.14.0",
+  "platform": "Windows-11",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+  "ingest_v2_per_sec": 162,
+  "agent_encrypt_sign_per_sec": 5081,
+  "ingest_v3_server_per_sec": 1536,
+  "seal_ms_full_block": 116.9,
+  "verify_records": 20500,
+  "verify_cold_s": 3.752,
+  "verify_cold_records_per_sec": 5463,
+  "verify_cached_s": 0.029,
+  "verify_speedup": 130.5,
+  "plaintext_bytes_per_log": 292,
+  "ciphertext_bytes_per_log": 528,
+  "disk_bytes_per_log": 1163,
+  "attacks_detected": 8,
+  "attacks_total": 8,
+  "attacks": {
+    "modify_ciphertext": [
+      "block:merkle_root",
+      "block:record_hashes",
+      "block:record_signatures"
+    ],
+    "delete_record": [
+      "block:merkle_root",
+      "block:sequence"
+    ],
+    "duplicate_record": [
+      "block:merkle_root",
+      "block:sequence"
+    ],
+    "modify_timestamp": [
+      "block:block_hash",
+      "block:block_signature",
+      "block:timestamps"
+    ],
+    "delete_block": [
+      "block:previous_hash_link",
+      "block:sequence",
+      "checkpoint:truncation"
+    ],
+    "truncate_tail": [
+      "checkpoint:truncation",
+      "pending:sequence"
+    ],
+    "delete_pending": [
+      "pending:sequence"
+    ],
+    "forge_rehash": [
+      "block:block_signature",
+      "block:previous_hash_link",
+      "block:record_signatures"
+    ]
+  }
+}

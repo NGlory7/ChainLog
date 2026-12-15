@@ -102,6 +102,17 @@ def append_line(path: Path, line: str) -> None:
         os.fsync(fh.fileno())
 
 
+def append_lines(path: Path, lines: list[str]) -> None:
+    """Birden çok satırı tek yazma + tek fsync ile ekler (grup commit)."""
+    if not lines:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8", newline="\n") as fh:
+        fh.write("".join(line + "\n" for line in lines))
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
 def read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 

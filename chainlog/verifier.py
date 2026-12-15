@@ -93,14 +93,52 @@ class BlockSummary:
 
 @dataclass
 class VerifyCache:
-    """Sunucu tarafı artımlı doğrulama önbelleği: içerik özeti -> blok özeti."""
+    """Sunucu tarafı artımlı doğrulama önbelleği.
+
+    - entries: blok dosyası içerik özeti -> blok özeti
+    - sig_ok : (genel anahtar, alan, mesaj, imza) baytlarının özeti -> imza geçerli mi
+      Aynı imza kabulde, mühürleme öncesinde ve blok doğrulamasında tekrar tekrar
+      doğrulanmaz. Anahtar TAM baytlardan türetildiği için tek bir bayt değişikliği
+      önbelleği atlatır; güvenlik zayıflamaz.
+    """
 
     entries: dict[str, BlockSummary] = field(default_factory=dict)
+    sig_ok: dict[bytes, bool] = field(default_factory=dict)
     hits: int = 0
     misses: int = 0
+    max_sigs: int = 500_000
 
     def clear(self) -> None:
         self.entries.clear()
+        self.sig_ok.clear()
+
+    @staticmethod
+    def _sig_key(public_raw: bytes, domain: bytes, message: bytes, signature_b64: str) -> bytes:
+        return hashlib.sha256(
+            len(public_raw).to_bytes(2, "big") + public_raw + len(domain).to_bytes(2, "big") + domain
+            + len(message).to_bytes(4, "big") + message + signature_b64.encode("ascii", "replace")
+        ).digest()
+
+    def remember_own(self, public_raw: bytes, domain: bytes, message: bytes, signature_b64: str) -> None:
+        """Sunucunun az önce KENDİ attığı imza: geçerli olduğu bilinir, yeniden doğrulanmaz."""
+        if len(self.sig_ok) >= self.max_sigs:
+            self.sig_ok.clear()
+        self.sig_ok[self._sig_key(public_raw, domain, message, signature_b64)] = True
+
+    def verify(self, public_raw: bytes, domain: bytes, message: bytes, signature_b64: str) -> bool:
+        key = self._sig_key(public_raw, domain, message, signature_b64)
+        hit = self.sig_ok.get(key)
+        if hit is not None:
+            return hit
+        ok = crypto.verify(public_raw, domain, message, signature_b64)
+        if len(self.sig_ok) >= self.max_sigs:
+            self.sig_ok.clear()
+        self.sig_ok[key] = ok
+        return ok
+
+
+def _verifier(cache: "VerifyCache | None"):
+    return cache.verify if cache is not None else crypto.verify
 
 
 @dataclass
@@ -168,23 +206,23 @@ def registry_fingerprint(layout: Layout) -> str:
 # --- Kayıt kontrolleri ---
 
 
-def _check_record(rec: EncryptedRecord, schedule: KeySchedule) -> tuple[bool, bool]:
+def _check_record(rec: EncryptedRecord, schedule: KeySchedule, vfy=crypto.verify) -> tuple[bool, bool]:
     # İmza, saklanan değil YENİDEN HESAPLANAN özet üzerinden doğrulanır: içerik değişirse imza da kırılır.
     recomputed = compute_record_hash(rec)
     hash_ok = recomputed == rec.record_hash
     pub = schedule.for_seq(rec.seq).public_raw
-    sig_ok = crypto.verify(pub, crypto.RECORD_SIG_DOMAIN, record_sig_message(recomputed), rec.sig_b64)
+    sig_ok = vfy(pub, crypto.RECORD_SIG_DOMAIN, record_sig_message(recomputed), rec.sig_b64)
     return hash_ok, sig_ok
 
 
-def _check_agent(rec: EncryptedRecord, agents: dict[str, AgentKey]) -> str | None:
+def _check_agent(rec: EncryptedRecord, agents: dict[str, AgentKey], vfy=crypto.verify) -> str | None:
     """None = sorun yok; aksi halde açıklama."""
     if rec.v != 3:
         return None
     key = agents.get(rec.agent_id or "")
     if key is None:
         return f"seq {rec.seq}: agent '{rec.agent_id}' kayıtlı değil."
-    if not crypto.verify(key.public_raw, crypto.AGENT_SIG_DOMAIN, agent_envelope_message(rec), rec.agent_sig_b64 or ""):
+    if not vfy(key.public_raw, crypto.AGENT_SIG_DOMAIN, agent_envelope_message(rec), rec.agent_sig_b64 or ""):
         return f"seq {rec.seq}: agent imzası geçersiz (içerik değişmiş veya agent adına sahte kayıt)."
     if key.revoked_at is not None:
         ts = parse_ts(rec.ingested_at)
@@ -193,7 +231,7 @@ def _check_agent(rec: EncryptedRecord, agents: dict[str, AgentKey]) -> str | Non
     return None
 
 
-def _summarize_block(block: Block, schedule: KeySchedule, agents: dict[str, AgentKey]) -> BlockSummary:
+def _summarize_block(block: Block, schedule: KeySchedule, agents: dict[str, AgentKey], vfy=crypto.verify) -> BlockSummary:
     """Bağlamdan bağımsız (önbelleğe alınabilir) blok kontrolleri."""
     h = block.header
     idx = h.index
@@ -213,12 +251,12 @@ def _summarize_block(block: Block, schedule: KeySchedule, agents: dict[str, Agen
 
     spans: dict[str, tuple[int, int]] = {}
     for rec in block.records:
-        hash_ok, sig_ok = _check_record(rec, schedule)
+        hash_ok, sig_ok = _check_record(rec, schedule, vfy)
         if not hash_ok:
             add("record_hashes", f"seq {rec.seq}: şifreli içerik/üstveri değiştirilmiş (özet uyuşmuyor).", rec.seq)
         if not sig_ok:
             add("record_signatures", f"seq {rec.seq}: kayıt imzası geçersiz.", rec.seq)
-        problem = _check_agent(rec, agents)
+        problem = _check_agent(rec, agents, vfy)
         if problem:
             add("agent_signatures", problem, rec.seq)
         if rec.v == 3:
@@ -373,7 +411,7 @@ def verify_store(
                 continue
         if summary is None:
             assert block is not None
-            summary = _summarize_block(block, schedule, agents)
+            summary = _summarize_block(block, schedule, agents, _verifier(cache))
             if cache is not None:
                 cache.entries[key] = summary
                 cache.misses += 1
@@ -465,11 +503,11 @@ def verify_store(
             continue
         state.pending.append(rec)
         pending_hashes[rec.seq] = rec.record_hash
-        hash_ok, sig_ok = _check_record(rec, schedule)
+        hash_ok, sig_ok = _check_record(rec, schedule, _verifier(cache))
         if not hash_ok or not sig_ok:
             pending_ok = False
             add("pending", "record_integrity", f"Bekleyen kayıt seq {rec.seq}: özet veya imza geçersiz.", seq=rec.seq)
-        problem = _check_agent(rec, agents)
+        problem = _check_agent(rec, agents, _verifier(cache))
         if problem:
             pending_ok = False
             add("pending", "agent_signatures", problem, seq=rec.seq)

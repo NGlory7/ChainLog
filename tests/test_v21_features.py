@@ -635,3 +635,21 @@ def test_cli_agents_token_and_search(env, tmp_path, monkeypatch, capsys):
                      "--index", str(tmp_path / "i.json"), "--text", "giriş #1"]) == 0
     assert "eşleşen: 1" in capsys.readouterr().out
     assert cli_main(["verify", "--data-dir", d, "--pubkey", root]) == 0
+
+
+def test_group_commit_batch(env, tmp_path):
+    cfg, client, app, logf, _ = _agent_setup(env, tmp_path)
+    ledger: Ledger = app.state.ledger
+    from chainlog.agent.core import load_identity
+
+    key = load_identity(cfg.state_dir)
+    aud = env.keys.auditor_public_raw
+    envs = [make_envelope(key, "ag_test01", i, aud, LogInput(source="s", event_type="e", message=f"m{i}")) for i in range(5)]
+    envs.append(make_envelope(key, "ag_test01", 9, aud, LogInput(source="s", event_type="e", message="boşluk")))
+    before = env.layout.pending.read_text(encoding="utf-8").count("\n")
+    receipts, err = ledger.ingest_envelopes(envs, "ag_test01")
+    assert [r["agent_seq"] for r in receipts] == [0, 1, 2, 3, 4]
+    assert isinstance(err, AgentRejected) and err.code == "gap"
+    assert env.layout.pending.read_text(encoding="utf-8").count("\n") == before + 5  # tek yazmada 5 kayıt
+    state = ledger.load()
+    assert state.report.valid and state.checkpoint.next_seq == 5 and state.report.agents == {"ag_test01": 5}

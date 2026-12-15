@@ -40,6 +40,7 @@ from .merkle import merkle_root
 from .storage import (
     Layout,
     append_line,
+    append_lines,
     atomic_write_bytes,
     atomic_write_json,
     read_pending_lines,
@@ -224,12 +225,10 @@ class Ledger:
 
     def _sign_record(self, draft: EncryptedRecord) -> EncryptedRecord:
         rec_hash = compute_record_hash(draft)
-        return draft.model_copy(
-            update={
-                "record_hash": rec_hash,
-                "sig_b64": crypto.sign(self.keys.signing_key, crypto.RECORD_SIG_DOMAIN, record_sig_message(rec_hash)),
-            }
-        )
+        msg = record_sig_message(rec_hash)
+        sig = crypto.sign(self.keys.signing_key, crypto.RECORD_SIG_DOMAIN, msg)
+        self._cache.remember_own(self.keys.signing_public_raw, crypto.RECORD_SIG_DOMAIN, msg, sig)
+        return draft.model_copy(update={"record_hash": rec_hash, "sig_b64": sig})
 
     def _receipt(self, record: EncryptedRecord) -> dict[str, Any]:
         r = {
@@ -248,17 +247,53 @@ class Ledger:
             return self._agent_next.get(agent_id, 0)
 
     def ingest_envelope(self, env: AgentEnvelope, token_agent_id: str | None) -> dict[str, Any]:
-        """Agent zarfını doğrular ve deftere ekler. Sunucu içeriği çözemez; yalnızca kimliği,
-        imzayı, sırayı ve saati kontrol eder. İmzalı makbuz döner (agent bunu saklar)."""
+        """Tek zarf. Hata durumunda AgentRejected / PendingFull / ClockError fırlatır."""
+        receipts, error = self.ingest_envelopes([env], token_agent_id)
+        if error is not None:
+            raise error
+        return receipts[0]
+
+    def ingest_envelopes(
+        self, envs: list[AgentEnvelope], token_agent_id: str | None
+    ) -> tuple[list[dict[str, Any]], LedgerError | None]:
+        """Zarf partisini sırayla doğrular ve GRUP COMMIT ile deftere ekler: tüm kayıtlar tek
+        yazma + tek fsync ile diske iner, checkpoint bir kez güncellenir. Makbuzlar ancak veri
+        diske yazıldıktan sonra döner (dayanıklılık korunur). İlk hatalı zarfta durur; ondan
+        önceki zarflar kabul edilmiş olur."""
+        with self._lock:
+            saved = (self.next_seq, self.pending_count, dict(self._agent_next), dict(self._agent_last), self._last_ts)
+            staged: list[EncryptedRecord] = []
+            receipts: list[dict[str, Any]] = []
+            self.registry.refresh()  # parti başına bir kez (iptaller yine anında etkili)
+            error: LedgerError | None = None
+            for env in envs:
+                try:
+                    receipts.append(self._accept_envelope(env, token_agent_id, staged))
+                except (AgentRejected, PendingFull, ClockError) as err:
+                    error = err
+                    break
+            if staged:
+                try:
+                    append_lines(self.layout.pending, [r.model_dump_json() for r in staged])
+                except BaseException:
+                    self.next_seq, self.pending_count, self._agent_next, self._agent_last, self._last_ts = saved
+                    raise
+                self._update_checkpoint_after_ingest(staged[-1])
+                self._changed()
+            return receipts, error
+
+    def _accept_envelope(self, env: AgentEnvelope, token_agent_id: str | None, staged: list[EncryptedRecord]) -> dict[str, Any]:
+        """Agent zarfını doğrular ve kayda dönüştürür (diske yazmaz). Sunucu içeriği çözemez;
+        yalnızca kimliği, imzayı, sırayı ve saati kontrol eder. İmzalı makbuz döner."""
         with self._lock:
             if token_agent_id != env.agent_id:
                 raise AgentRejected("Token bu agent kimliğine ait değil.", "agent_mismatch")
-            reg = self.registry.get(env.agent_id)
+            reg = self.registry.get(env.agent_id, refresh=False)
             if reg is None:
                 raise AgentRejected(f"Agent '{env.agent_id}' kayıtlı değil.", "unknown_agent")
             if reg.revoked_at:
                 raise AgentRejected(f"Agent '{env.agent_id}' iptal edilmiş.", "revoked")
-            if not crypto.verify(
+            if not self._cache.verify(
                 crypto.b64d(reg.public_b64), crypto.AGENT_SIG_DOMAIN, agent_envelope_message(env), env.agent_sig_b64
             ):
                 raise AgentRejected("Agent imzası geçersiz.", "bad_signature")
@@ -306,7 +341,9 @@ class Ledger:
                 sig_b64="",
             )
             record = self._sign_record(draft)
-            self._append(record)
+            staged.append(record)
+            self.next_seq += 1
+            self.pending_count += 1
             self._agent_next[env.agent_id] = env.agent_seq + 1
             receipt = self._receipt(record)
             self._agent_last[env.agent_id] = receipt

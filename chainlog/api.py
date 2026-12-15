@@ -209,17 +209,12 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.post("/api/agent/ingest")
     def agent_ingest(batch: AgentBatch, agent_id: str = Depends(require_agent)) -> dict[str, Any]:
-        accepted: list[dict[str, Any]] = []
+        accepted, err = ledger.ingest_envelopes(batch.envelopes, agent_id)
         error = None
-        for env in batch.envelopes:
-            try:
-                accepted.append(ledger.ingest_envelope(env, agent_id))
-            except AgentRejected as err:
-                error = {"code": err.code, "detail": str(err), "agent_seq": env.agent_seq}
-                break
-            except (PendingFull, ClockError) as err:
-                error = {"code": "unavailable", "detail": str(err), "agent_seq": env.agent_seq}
-                break
+        if err is not None:
+            failed_seq = batch.envelopes[len(accepted)].agent_seq if len(accepted) < len(batch.envelopes) else None
+            code = err.code if isinstance(err, AgentRejected) else "unavailable"
+            error = {"code": code, "detail": str(err), "agent_seq": failed_seq}
         if ledger.should_autoseal():
             with contextlib.suppress(LedgerError):
                 ledger.seal()

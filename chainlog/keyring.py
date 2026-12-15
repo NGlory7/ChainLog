@@ -386,8 +386,9 @@ class AgentRegistry(_MacFile):
     path_attr = "agents"
     list_key = "agents"
 
-    def get(self, agent_id: str) -> AgentRegistration | None:
-        self.refresh()
+    def get(self, agent_id: str, refresh: bool = True) -> AgentRegistration | None:
+        if refresh:
+            self.refresh()
         if self.broken:
             return None
         for item in self.items:
